@@ -16,8 +16,14 @@ struct StencilSettings {
     wall_thickness: f64,
     wall_height: f64,
     stencil_thickness: f64,
+    #[serde(default = "default_wall_over_outline")]
+    wall_over_outline: bool,
     shrink: f64,
     nozzle_diameter: f64,
+}
+
+fn default_wall_over_outline() -> bool {
+    true
 }
 
 impl StencilSettings {
@@ -127,6 +133,7 @@ fn geometry_for(
     let options = GeometryOptions {
         clearance: settings.clearance,
         wall_thickness: settings.wall_thickness,
+        wall_over_outline: settings.wall_over_outline,
         shrink: settings.shrink,
         nozzle_diameter: settings.nozzle_diameter,
         mirror_back: matches!(request.paste_side, PasteSide::Back),
@@ -273,6 +280,7 @@ mod tests {
             wall_thickness: 1.0,
             wall_height: 1.0,
             stencil_thickness: 0.4,
+            wall_over_outline: true,
             shrink: 0.0,
             nozzle_diameter: 0.2,
         }

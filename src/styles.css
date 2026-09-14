@@ -253,6 +253,49 @@ input[type="number"]::-webkit-outer-spin-button { margin: 0; appearance: none; }
   font-style: normal;
 }
 
+.toggle-field {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  color: color-mix(in srgb, var(--sidebar-foreground) 75%, transparent);
+  font-size: 14px;
+}
+
+.toggle-switch {
+  width: 36px;
+  height: 20px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  background: var(--sidebar-border);
+  transition: background 150ms ease;
+}
+
+.toggle-switch.is-active {
+  background: var(--primary);
+}
+
+.toggle-switch:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.toggle-switch-thumb {
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--sidebar);
+  transform: translateX(0);
+  transition: transform 150ms ease;
+}
+
+.toggle-switch.is-active .toggle-switch-thumb {
+  transform: translateX(16px);
+}
+
 .sidebar-divider {
   height: 1px;
   margin: 8px;

@@ -26,6 +26,7 @@ pub(crate) struct StencilGeometry {
 pub(crate) struct GeometryOptions {
     pub clearance: f64,
     pub wall_thickness: f64,
+    pub wall_over_outline: bool,
     pub shrink: f64,
     pub nozzle_diameter: f64,
     pub mirror_back: bool,
@@ -49,15 +50,26 @@ impl StencilGeometry {
         let GeometryOptions {
             clearance,
             wall_thickness,
+            wall_over_outline,
             shrink,
             nozzle_diameter,
             mirror_back,
         } = options;
         let board = outline_from_edge(edge, &paste.points())?;
-        let inner_wall = offset_polygon(&board, clearance)?;
         let effective_wall_thickness = wall_thickness.max(nozzle_diameter);
-        let outer_wall = offset_polygon(&board, clearance + effective_wall_thickness)?;
         let mut warnings = Vec::new();
+        let (inner_wall, outer_wall) = if wall_over_outline {
+            (
+                offset_polygon(&board, clearance)?,
+                offset_polygon(&board, clearance + effective_wall_thickness)?,
+            )
+        } else {
+            warnings.push("Perimeter wall kept within the PCB outline.".into());
+            (
+                offset_polygon(&board, -(clearance + effective_wall_thickness))?,
+                board.clone(),
+            )
+        };
         let mut paste_polygons = primitive_polygons(paste);
         if mirror_back {
             mirror_polygons(&mut paste_polygons, &board);
@@ -818,9 +830,26 @@ mod tests {
         nozzle_diameter: f64,
         mirror_back: bool,
     ) -> GeometryOptions {
+        options_with_wall(
+            clearance,
+            wall_thickness,
+            nozzle_diameter,
+            mirror_back,
+            true,
+        )
+    }
+
+    fn options_with_wall(
+        clearance: f64,
+        wall_thickness: f64,
+        nozzle_diameter: f64,
+        mirror_back: bool,
+        wall_over_outline: bool,
+    ) -> GeometryOptions {
         GeometryOptions {
             clearance,
             wall_thickness,
+            wall_over_outline,
             shrink: 0.0,
             nozzle_diameter,
             mirror_back,
@@ -934,6 +963,28 @@ mod tests {
             .warnings
             .iter()
             .any(|warning| warning.contains("Perimeter wall increased")));
+    }
+
+    #[test]
+    fn can_keep_the_perimeter_wall_inside_the_board_outline() {
+        let paste = layer("paste.gtp", square(2.0, 2.0, 1.0));
+        let edge = layer("edge.gm1", square(0.0, 0.0, 10.0));
+        let geometry = StencilGeometry::from_layers(
+            &paste,
+            &edge,
+            options_with_wall(0.3, 1.0, 0.2, false, false),
+        )
+        .unwrap();
+
+        let board_bounds = bounds(&edge.points()).unwrap();
+        let plate_bounds = bounds(&geometry.plate).unwrap();
+        let inner_wall_bounds = bounds(&geometry.inner_wall).unwrap();
+        assert!((plate_bounds.width() - board_bounds.width()).abs() < 1e-9);
+        assert!(inner_wall_bounds.width() < board_bounds.width());
+        assert!(geometry
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("within the PCB outline")));
     }
 
     #[test]

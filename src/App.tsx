@@ -22,6 +22,7 @@ interface StencilSettings {
   wallThickness: number;
   wallHeight: number;
   stencilThickness: number;
+  wallOverOutline: boolean;
   shrink: number;
   nozzleDiameter: number;
 }
@@ -91,6 +92,7 @@ const DEFAULT_SETTINGS: StencilSettings = {
   wallThickness: 1,
   wallHeight: 1,
   stencilThickness: 0.4,
+  wallOverOutline: true,
   shrink: 0,
   nozzleDiameter: 0.2,
 };
@@ -141,6 +143,33 @@ function NumberField({
       />
       <em>mm</em>
     </label>
+  );
+}
+
+function ToggleField({
+  label,
+  checked,
+  onChange,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className="toggle-field">
+      <span>{label}</span>
+      <button
+        className={classNames("toggle-switch", checked && "is-active")}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        title={checked ? `${label}: on` : `${label}: off`}
+        onClick={() => onChange(!checked)}
+      >
+        <span className="toggle-switch-thumb" />
+      </button>
+    </div>
   );
 }
 
@@ -765,6 +794,7 @@ export function App() {
                     <NumberField label="Wall" value={settings.wallThickness} min={0.5} step={0.1} onChange={(wallThickness) => patchSettings({ wallThickness })} />
                     <NumberField label="Height" value={settings.wallHeight} min={0.5} step={0.1} onChange={(wallHeight) => patchSettings({ wallHeight })} />
                     <NumberField label="Thickness" value={settings.stencilThickness} min={0.1} step={0.05} onChange={(stencilThickness) => patchSettings({ stencilThickness })} />
+                    <ToggleField label="Wall over PCB outline" checked={settings.wallOverOutline} onChange={(wallOverOutline) => patchSettings({ wallOverOutline })} />
                   </div>
 
                   <div className="sidebar-divider" />

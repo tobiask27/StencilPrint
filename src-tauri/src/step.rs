@@ -30,21 +30,25 @@ pub(crate) fn write_step(
         stencil_thickness,
     )
     .map_err(|error| format!("Could not extrude the stencil plate: {error}"))?;
-    let wall_face = planar_face_with_holes(
-        &mut topology,
-        &geometry.outer_wall,
-        std::slice::from_ref(&geometry.inner_wall),
-    )
-    .map_err(|error| format!("Could not construct the registration wall: {error}"))?;
-    let wall = extrude(
-        &mut topology,
-        wall_face,
-        brepkit_math::vec::Vec3::new(0.0, 0.0, -1.0),
-        wall_height,
-    )
-    .map_err(|error| format!("Could not extrude the registration wall: {error}"))?;
+    let mut solids = vec![plate];
+    if geometry.outer_wall.len() >= 3 && geometry.inner_wall.len() >= 3 {
+        let wall_face = planar_face_with_holes(
+            &mut topology,
+            &geometry.outer_wall,
+            std::slice::from_ref(&geometry.inner_wall),
+        )
+        .map_err(|error| format!("Could not construct the registration wall: {error}"))?;
+        let wall = extrude(
+            &mut topology,
+            wall_face,
+            brepkit_math::vec::Vec3::new(0.0, 0.0, -1.0),
+            wall_height,
+        )
+        .map_err(|error| format!("Could not extrude the registration wall: {error}"))?;
+        solids.push(wall);
+    }
 
-    write_brep_step(&topology, &[plate, wall])
+    write_brep_step(&topology, &solids)
         .map_err(|error| format!("Could not serialize the STEP document: {error}"))
 }
 

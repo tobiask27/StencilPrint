@@ -49,25 +49,27 @@ pub(crate) fn write_stl(
     );
     add_opening_sides(&mut triangles, &geometry.openings, 0.0, stencil_thickness)?;
 
-    add_surface(
-        &mut triangles,
-        &geometry.outer_wall,
-        std::slice::from_ref(&geometry.inner_wall),
-        -wall_height,
-        false,
-    )?;
-    add_side_faces(
-        &mut triangles,
-        &clean_ring(&geometry.outer_wall, true)?,
-        -wall_height,
-        0.0,
-    );
-    add_side_faces(
-        &mut triangles,
-        &clean_ring(&geometry.inner_wall, false)?,
-        -wall_height,
-        0.0,
-    );
+    if geometry.outer_wall.len() >= 3 && geometry.inner_wall.len() >= 3 {
+        add_surface(
+            &mut triangles,
+            &geometry.outer_wall,
+            std::slice::from_ref(&geometry.inner_wall),
+            -wall_height,
+            false,
+        )?;
+        add_side_faces(
+            &mut triangles,
+            &clean_ring(&geometry.outer_wall, true)?,
+            -wall_height,
+            0.0,
+        );
+        add_side_faces(
+            &mut triangles,
+            &clean_ring(&geometry.inner_wall, false)?,
+            -wall_height,
+            0.0,
+        );
+    }
     if triangles.is_empty() {
         return Err("The stencil produced no printable triangles.".into());
     }

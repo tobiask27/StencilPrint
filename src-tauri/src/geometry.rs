@@ -1,7 +1,7 @@
 use crate::gerber::{Aperture, MacroShape, ParsedLayer, Point, Primitive};
 use geo::{
-    unary_union, Area, BooleanOps, Buffer, Contains, Coord, LineString, MultiPolygon,
-    Point as GeoPoint, Polygon,
+    unary_union, Area, BooleanOps, Buffer, Contains, Coord, Distance, Euclidean, LineString,
+    MultiPolygon, Point as GeoPoint, Polygon,
 };
 use std::f64::consts::TAU;
 
@@ -26,7 +26,8 @@ pub(crate) struct StencilGeometry {
 pub(crate) struct GeometryOptions {
     pub clearance: f64,
     pub wall_thickness: f64,
-    pub wall_over_outline: bool,
+    pub wall_enabled: bool,
+    pub min_tab_width: f64,
     pub shrink: f64,
     pub nozzle_diameter: f64,
     pub mirror_back: bool,
@@ -50,25 +51,22 @@ impl StencilGeometry {
         let GeometryOptions {
             clearance,
             wall_thickness,
-            wall_over_outline,
+            wall_enabled,
+            min_tab_width,
             shrink,
             nozzle_diameter,
             mirror_back,
         } = options;
         let board = outline_from_edge(edge, &paste.points())?;
-        let effective_wall_thickness = wall_thickness.max(nozzle_diameter);
         let mut warnings = Vec::new();
-        let (inner_wall, outer_wall) = if wall_over_outline {
-            (
-                offset_polygon(&board, clearance)?,
-                offset_polygon(&board, clearance + effective_wall_thickness)?,
-            )
+        let (plate, inner_wall, outer_wall) = if wall_enabled {
+            let effective_wall_thickness = wall_thickness.max(nozzle_diameter);
+            let inner_wall = offset_polygon(&board, clearance)?;
+            let outer_wall = offset_polygon(&board, clearance + effective_wall_thickness)?;
+            (outer_wall.clone(), inner_wall, outer_wall)
         } else {
-            warnings.push("Perimeter wall kept within the PCB outline.".into());
-            (
-                offset_polygon(&board, -(clearance + effective_wall_thickness))?,
-                board.clone(),
-            )
+            warnings.push("Registration wall disabled.".into());
+            (board.clone(), Vec::new(), Vec::new())
         };
         let mut paste_polygons = primitive_polygons(paste);
         if mirror_back {
@@ -97,21 +95,27 @@ impl StencilGeometry {
             warnings.push(format!("Paste openings adjusted by {shrink:.2} mm shrink."));
         }
 
-        let (compensated, compensation_applied) =
-            compensate_for_nozzle(&opening_polygons, nozzle_diameter);
+        let (compensated, compensation_applied, tab_width_adjusted) =
+            compensate_for_nozzle(&opening_polygons, nozzle_diameter, min_tab_width);
         opening_polygons = compensated;
         if compensation_applied {
             warnings.push(format!(
                 "Nozzle compensation applied for a {nozzle_diameter:.2} mm nozzle."
             ));
         }
-        if effective_wall_thickness > wall_thickness + GEOMETRY_EPSILON {
+        if tab_width_adjusted {
+            warnings.push(format!(
+                "Pad openings adjusted to maintain a {min_tab_width:.2} mm minimum tab width."
+            ));
+        }
+        if wall_enabled && nozzle_diameter > wall_thickness + GEOMETRY_EPSILON {
             warnings.push(format!(
                 "Perimeter wall increased to the {nozzle_diameter:.2} mm nozzle diameter."
             ));
         }
 
-        let (opening_polygons, clipped) = clip_openings(&opening_polygons, &inner_wall)?;
+        let opening_boundary = if wall_enabled { &inner_wall } else { &board };
+        let (opening_polygons, clipped) = clip_openings(&opening_polygons, opening_boundary)?;
         if clipped {
             warnings.push("Paste geometry outside the board clearance was clipped.".into());
         }
@@ -119,7 +123,7 @@ impl StencilGeometry {
         if openings.is_empty() && excluded_openings.is_empty() {
             return Err("The paste layer contains no printable pad openings.".into());
         }
-        validate_openings(&inner_wall, &openings)?;
+        validate_openings(opening_boundary, &openings)?;
         if raw_opening_count > openings.len() {
             warnings.push(format!(
                 "{} overlapping or duplicate paste shapes were fused into {} openings.",
@@ -129,7 +133,7 @@ impl StencilGeometry {
         }
         let opening_sources = map_opening_sources(&selection_openings, &openings);
         Ok(Self {
-            plate: outer_wall.clone(),
+            plate,
             openings,
             selection_openings,
             opening_sources,
@@ -596,11 +600,16 @@ fn offset_polygons(polygons: &[Vec<Point>], distance: f64) -> Vec<Vec<Point>> {
     rings_from_multi_polygon(unary_union(shapes.iter()).buffer(distance))
 }
 
-fn compensate_for_nozzle(polygons: &[Vec<Point>], nozzle_diameter: f64) -> (Vec<Vec<Point>>, bool) {
+fn compensate_for_nozzle(
+    polygons: &[Vec<Point>],
+    nozzle_diameter: f64,
+    min_tab_width: f64,
+) -> (Vec<Vec<Point>>, bool, bool) {
     // The printable model must never retain a plate web narrower than the
-    // selected nozzle. The close operation below is therefore mandatory.
-    if nozzle_diameter <= GEOMETRY_EPSILON {
-        return (polygons.to_vec(), false);
+    // selected nozzle. When a larger minimum tab is requested, the pad
+    // openings are reduced before the union so those tabs remain separate.
+    if nozzle_diameter <= GEOMETRY_EPSILON && min_tab_width <= GEOMETRY_EPSILON {
+        return (polygons.to_vec(), false, false);
     }
 
     let mut compensated = Vec::new();
@@ -641,17 +650,71 @@ fn compensate_for_nozzle(polygons: &[Vec<Point>], nozzle_diameter: f64) -> (Vec<
         }
     }
     if compensated.is_empty() {
-        return (Vec::new(), changed);
+        return (Vec::new(), changed, false);
     }
-    let mut combined = union_polygons(&compensated);
-    let radius = nozzle_diameter / 2.0 + NOZZLE_GAP_TOLERANCE;
-    let merged = morphological_close(&combined, radius);
-    if merged.len() != combined.len() {
-        changed = true;
-    }
-    combined = merged;
+    let (tabbed, tab_width_adjusted) = if min_tab_width > nozzle_diameter + GEOMETRY_EPSILON {
+        enforce_min_tab_width(&compensated, min_tab_width)
+    } else {
+        (compensated, false)
+    };
+    let mut nozzle_adjusted = changed;
 
-    (combined, changed)
+    let mut combined = union_polygons(&tabbed);
+    if min_tab_width <= nozzle_diameter + GEOMETRY_EPSILON {
+        let radius = nozzle_diameter / 2.0 + NOZZLE_GAP_TOLERANCE;
+        let merged = morphological_close(&combined, radius);
+        if merged.len() != combined.len() {
+            nozzle_adjusted = true;
+        }
+        combined = merged;
+    }
+
+    (combined, nozzle_adjusted, tab_width_adjusted)
+}
+
+fn enforce_min_tab_width(polygons: &[Vec<Point>], min_tab_width: f64) -> (Vec<Vec<Point>>, bool) {
+    if min_tab_width <= GEOMETRY_EPSILON || polygons.len() < 2 {
+        return (polygons.to_vec(), false);
+    }
+
+    let valid = polygons
+        .iter()
+        .enumerate()
+        .filter_map(|(index, points)| polygon_from_points(points).map(|shape| (index, shape)))
+        .collect::<Vec<_>>();
+    if valid.len() < 2 {
+        return (polygons.to_vec(), false);
+    }
+
+    let mut adjusted = valid
+        .iter()
+        .map(|(_, shape)| MultiPolygon(vec![shape.clone()]))
+        .collect::<Vec<_>>();
+    let mut changed = false;
+    for left in 0..valid.len() {
+        for right in left + 1..valid.len() {
+            let gap = Euclidean.distance(&valid[left].1, &valid[right].1);
+            if gap < min_tab_width - GEOMETRY_EPSILON {
+                let erosion_radius = (min_tab_width + gap) / 2.0;
+                adjusted[left] = adjusted[left].difference(&valid[right].1.buffer(erosion_radius));
+                adjusted[right] = adjusted[right].difference(&valid[left].1.buffer(erosion_radius));
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return (polygons.to_vec(), false);
+    }
+
+    let mut result = Vec::new();
+    for (valid_index, (source_index, _)) in valid.into_iter().enumerate() {
+        if adjusted[valid_index].0.is_empty() {
+            result.push(polygons[source_index].clone());
+        } else {
+            result.extend(rings_from_multi_polygon(adjusted[valid_index].clone()));
+        }
+    }
+    (result, true)
 }
 
 fn morphological_close(polygons: &[Vec<Point>], radius: f64) -> Vec<Vec<Point>> {
@@ -844,12 +907,31 @@ mod tests {
         wall_thickness: f64,
         nozzle_diameter: f64,
         mirror_back: bool,
-        wall_over_outline: bool,
+        wall_enabled: bool,
+    ) -> GeometryOptions {
+        options_with_tab(
+            clearance,
+            wall_thickness,
+            nozzle_diameter,
+            mirror_back,
+            wall_enabled,
+            0.0,
+        )
+    }
+
+    fn options_with_tab(
+        clearance: f64,
+        wall_thickness: f64,
+        nozzle_diameter: f64,
+        mirror_back: bool,
+        wall_enabled: bool,
+        min_tab_width: f64,
     ) -> GeometryOptions {
         GeometryOptions {
             clearance,
             wall_thickness,
-            wall_over_outline,
+            wall_enabled,
+            min_tab_width,
             shrink: 0.0,
             nozzle_diameter,
             mirror_back,
@@ -966,7 +1048,7 @@ mod tests {
     }
 
     #[test]
-    fn can_keep_the_perimeter_wall_inside_the_board_outline() {
+    fn can_disable_the_perimeter_wall() {
         let paste = layer("paste.gtp", square(2.0, 2.0, 1.0));
         let edge = layer("edge.gm1", square(0.0, 0.0, 10.0));
         let geometry = StencilGeometry::from_layers(
@@ -978,13 +1060,54 @@ mod tests {
 
         let board_bounds = bounds(&edge.points()).unwrap();
         let plate_bounds = bounds(&geometry.plate).unwrap();
-        let inner_wall_bounds = bounds(&geometry.inner_wall).unwrap();
+        assert!(geometry.outer_wall.is_empty());
+        assert!(geometry.inner_wall.is_empty());
         assert!((plate_bounds.width() - board_bounds.width()).abs() < 1e-9);
-        assert!(inner_wall_bounds.width() < board_bounds.width());
         assert!(geometry
             .warnings
             .iter()
-            .any(|warning| warning.contains("within the PCB outline")));
+            .any(|warning| warning.contains("Registration wall disabled")));
+    }
+
+    #[test]
+    fn increases_tab_width_by_reducing_only_close_openings() {
+        let paste = ParsedLayer {
+            filename: "paste.gtp".into(),
+            units: "mm".into(),
+            primitives: vec![
+                Primitive::Region(square(1.0, 1.0, 1.0)),
+                Primitive::Region(square(2.1, 1.0, 1.0)),
+                Primitive::Region(square(5.0, 4.0, 1.0)),
+            ],
+            warnings: Vec::new(),
+        };
+        let edge = layer("edge.gm1", square(0.0, 0.0, 10.0));
+        let geometry = StencilGeometry::from_layers(
+            &paste,
+            &edge,
+            options_with_tab(0.0, 1.0, 0.0, false, true, 0.4),
+        )
+        .unwrap();
+
+        let mut opening_bounds = geometry
+            .openings
+            .iter()
+            .map(|opening| bounds(opening).unwrap())
+            .collect::<Vec<_>>();
+        opening_bounds.sort_by(|left, right| {
+            left.min_x
+                .partial_cmp(&right.min_x)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let gap = opening_bounds[1].min_x - opening_bounds[0].max_x;
+        assert!(gap >= 0.4 - 1e-6);
+        assert!((opening_bounds[0].height() - 1.0).abs() < 0.01);
+        assert!((opening_bounds[1].height() - 1.0).abs() < 0.01);
+        assert!((opening_bounds[2].width() - 1.0).abs() < 0.01);
+        assert!(geometry
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("minimum tab width")));
     }
 
     #[test]

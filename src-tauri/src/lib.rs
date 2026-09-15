@@ -16,13 +16,15 @@ struct StencilSettings {
     wall_thickness: f64,
     wall_height: f64,
     stencil_thickness: f64,
-    #[serde(default = "default_wall_over_outline")]
-    wall_over_outline: bool,
+    #[serde(default = "default_wall_enabled")]
+    wall_enabled: bool,
+    #[serde(default)]
+    min_tab_width: f64,
     shrink: f64,
     nozzle_diameter: f64,
 }
 
-fn default_wall_over_outline() -> bool {
+fn default_wall_enabled() -> bool {
     true
 }
 
@@ -30,6 +32,7 @@ impl StencilSettings {
     fn validate(self) -> Result<(), String> {
         let dimensions = [
             ("Clearance", self.clearance, true),
+            ("Minimum tab width", self.min_tab_width, true),
             ("Wall thickness", self.wall_thickness, false),
             ("Wall height", self.wall_height, false),
             ("Stencil thickness", self.stencil_thickness, false),
@@ -50,8 +53,8 @@ impl StencilSettings {
         if !(0.1..=0.8).contains(&self.nozzle_diameter) {
             return Err("Nozzle diameter must be between 0.1 and 0.8 mm.".into());
         }
-        if !(0.1..=0.6).contains(&self.stencil_thickness) {
-            return Err("Stencil thickness must be between 0.1 and 0.6 mm.".into());
+        if !(0.1..=1.0).contains(&self.stencil_thickness) {
+            return Err("Stencil thickness must be between 0.1 and 1.0 mm.".into());
         }
         if !(-0.2..=0.3).contains(&self.shrink) {
             return Err("Shrink must be between -0.2 and 0.3 mm.".into());
@@ -133,7 +136,8 @@ fn geometry_for(
     let options = GeometryOptions {
         clearance: settings.clearance,
         wall_thickness: settings.wall_thickness,
-        wall_over_outline: settings.wall_over_outline,
+        wall_enabled: settings.wall_enabled,
+        min_tab_width: settings.min_tab_width,
         shrink: settings.shrink,
         nozzle_diameter: settings.nozzle_diameter,
         mirror_back: matches!(request.paste_side, PasteSide::Back),
@@ -280,7 +284,8 @@ mod tests {
             wall_thickness: 1.0,
             wall_height: 1.0,
             stencil_thickness: 0.4,
-            wall_over_outline: true,
+            wall_enabled: true,
+            min_tab_width: 0.0,
             shrink: 0.0,
             nozzle_diameter: 0.2,
         }
@@ -312,6 +317,23 @@ mod tests {
     #[test]
     fn accepts_valid_settings() {
         assert!(settings().validate().is_ok());
+    }
+
+    #[test]
+    fn accepts_one_millimetre_stencil_thickness() {
+        let mut settings = settings();
+        settings.stencil_thickness = 1.0;
+        assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_stencil_thickness_over_one_millimetre() {
+        let mut settings = settings();
+        settings.stencil_thickness = 1.01;
+        assert_eq!(
+            settings.validate().unwrap_err(),
+            "Stencil thickness must be between 0.1 and 1.0 mm."
+        );
     }
 
     #[test]

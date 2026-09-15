@@ -27,11 +27,11 @@ Both preview and export must use `StencilGeometry::from_layers`; keeping one geo
 
 ## IPC contract
 
-All three Tauri commands accept a request with `paste`, `edge`, `settings`, and `pasteSide`. Export requests additionally carry optional `excludedOpenings` indices. Settings use camel-case names in the browser and include clearance, wall, height, stencil thickness, wall-over-outline, shrink, and nozzle compensation. Geometry always removes plate gaps smaller than the configured nozzle diameter.
+All three Tauri commands accept a request with `paste`, `edge`, `settings`, and `pasteSide`. Export requests additionally carry optional `excludedOpenings` indices. Settings use camel-case names in the browser and include clearance, wall, height, stencil thickness, wall-enabled, minimum tab width, shrink, and nozzle compensation. Geometry always removes plate gaps smaller than the configured nozzle diameter.
 
 `preview_stencil` returns layer statistics plus `model` profiles: `plate`, fused `openings`, un-fused `selectionOpenings`, `openingSources`, `innerWall`, `outerWall`, and `warnings`. Both export commands open a native file picker and return `saved` plus the chosen `path`; the generated file content never passes through the browser.
 
-The default nozzle diameter is `0.2 mm`; the registration wall always uses the configured wall height. `wallOverOutline` defaults to `true`; when disabled, the wall and plate perimeter stay within the PCB outline.
+The default nozzle diameter is `0.2 mm`; stencil thickness accepts `0.1–1.0 mm`. The registration wall uses the configured wall height when enabled. `wallEnabled` defaults to `true`; when disabled, the wall is omitted from the preview and both export formats. `minTabWidth` reduces only openings that are too close to another opening, preserving the requested stencil-material tab where possible.
 
 ## Deliberate limits
 

@@ -22,7 +22,8 @@ interface StencilSettings {
   wallThickness: number;
   wallHeight: number;
   stencilThickness: number;
-  wallOverOutline: boolean;
+  wallEnabled: boolean;
+  minTabWidth: number;
   shrink: number;
   nozzleDiameter: number;
 }
@@ -92,7 +93,8 @@ const DEFAULT_SETTINGS: StencilSettings = {
   wallThickness: 1,
   wallHeight: 1,
   stencilThickness: 0.4,
-  wallOverOutline: true,
+  wallEnabled: true,
+  minTabWidth: 0,
   shrink: 0,
   nozzleDiameter: 0.2,
 };
@@ -104,7 +106,7 @@ function classNames(...names: Array<string | false | undefined>) {
 }
 
 function boundsForModel(model: ModelGeometry): ModelBounds {
-  const points = [model.outerWall, ...model.openings].flat();
+  const points = [model.plate, ...model.openings].flat();
   const x = points.map((point) => point.x);
   const y = points.map((point) => point.y);
   const minX = Math.min(...x);
@@ -119,12 +121,14 @@ function NumberField({
   value,
   min,
   step,
+  max,
   onChange,
 }: {
   label: string;
   value: number;
   min: number;
   step: number;
+  max?: number;
   onChange: (value: number) => void;
 }) {
   return (
@@ -138,8 +142,9 @@ function NumberField({
         step={step}
         onChange={(event) => {
           const next = event.currentTarget.valueAsNumber;
-          if (Number.isFinite(next) && next >= min) onChange(next);
+          if (Number.isFinite(next) && next >= min && (max === undefined || next <= max)) onChange(next);
         }}
+        max={max}
       />
       <em>mm</em>
     </label>
@@ -253,20 +258,22 @@ function ThreePreview({ model, settings }: { model: ModelGeometry; settings: Ste
     addProfileLines(plate, [model.plate, ...model.openings], settings.stencilThickness);
     modelGroup.add(plate);
 
-    const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x4fa6d8, roughness: 0.3, metalness: 0, side: THREE.DoubleSide });
     const supportGeometries: ExtrudeGeometry[] = [];
-    const wallShape = pathFor(model.outerWall);
-    wallShape.holes.push(pathFor(model.innerWall, true));
-    const wallGeometry = new THREE.ExtrudeGeometry(wallShape, {
-      depth: settings.wallHeight,
-      bevelEnabled: false,
-      curveSegments: 1,
-    });
-    const wall = new THREE.Mesh(wallGeometry, wallMaterial);
-    wall.position.z = -settings.wallHeight;
-    addProfileLines(wall, [model.outerWall, model.innerWall], settings.wallHeight);
-    modelGroup.add(wall);
-    supportGeometries.push(wallGeometry);
+    const wallMaterial = new THREE.MeshStandardMaterial({ color: 0x4fa6d8, roughness: 0.3, metalness: 0, side: THREE.DoubleSide });
+    if (model.outerWall.length >= 3 && model.innerWall.length >= 3) {
+      const wallShape = pathFor(model.outerWall);
+      wallShape.holes.push(pathFor(model.innerWall, true));
+      const wallGeometry = new THREE.ExtrudeGeometry(wallShape, {
+        depth: settings.wallHeight,
+        bevelEnabled: false,
+        curveSegments: 1,
+      });
+      const wall = new THREE.Mesh(wallGeometry, wallMaterial);
+      wall.position.z = -settings.wallHeight;
+      addProfileLines(wall, [model.outerWall, model.innerWall], settings.wallHeight);
+      modelGroup.add(wall);
+      supportGeometries.push(wallGeometry);
+    }
     modelGroup.position.set(-centerX, -centerY, 0);
 
     scene.add(new THREE.HemisphereLight(0xffffff, 0x52606d, 2.1));
@@ -354,7 +361,7 @@ function TwoDPreview({
 }: {
   model: ModelGeometry;
   removedOpenings: Set<number>;
-  onToggleOpening: (index: number) => void;
+  onToggleOpening: (indices: number[]) => void;
   onRestoreOpenings: () => void;
 }) {
   const { minX, maxX, minY, maxY } = boundsForModel(model);
@@ -465,10 +472,13 @@ function TwoDPreview({
       >
         <rect x={baseViewBox.x} y={baseViewBox.y} width={baseViewBox.width} height={baseViewBox.height} fill="#fbfcfd" />
         <polygon className="plate" points={pointsFor(model.plate)} />
-        <path className="wall" fillRule="evenodd" d={`M ${pointsFor(model.outerWall)} Z M ${pointsFor(model.innerWall, true)} Z`} />
+        {model.outerWall.length >= 3 && model.innerWall.length >= 3 && (
+          <path className="wall" fillRule="evenodd" d={`M ${pointsFor(model.outerWall)} Z M ${pointsFor(model.innerWall, true)} Z`} />
+        )}
         <g className="opening-layer">
-          {model.selectionOpenings.map((opening, index) => {
-            const removed = removedOpenings.has(index);
+          {model.openings.map((opening, index) => {
+            const sourceIndices = model.openingSources[index] ?? [];
+            const removed = sourceIndices.length > 0 && sourceIndices.every((sourceIndex) => removedOpenings.has(sourceIndex));
             return (
               <polygon
                 key={index}
@@ -476,17 +486,17 @@ function TwoDPreview({
                 points={pointsFor(opening)}
                 role="button"
                 tabIndex={0}
-                aria-label={`Pad ${index + 1}${removed ? " (removed)" : ""}`}
+                aria-label={`Opening ${index + 1}${removed ? " (removed)" : ""}`}
                 aria-pressed={removed}
-                onClick={() => onToggleOpening(index)}
+                onClick={() => onToggleOpening(sourceIndices)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === " ") {
                     event.preventDefault();
-                    onToggleOpening(index);
+                    onToggleOpening(sourceIndices);
                   }
                 }}
               >
-                <title>{removed ? `Restore pad ${index + 1}` : `Remove pad ${index + 1}`}</title>
+                <title>{removed ? `Restore opening ${index + 1}` : `Remove opening ${index + 1}`}</title>
               </polygon>
             );
           })}
@@ -793,8 +803,8 @@ export function App() {
                     <NumberField label="Clearance" value={settings.clearance} min={0} step={0.05} onChange={(clearance) => patchSettings({ clearance })} />
                     <NumberField label="Wall" value={settings.wallThickness} min={0.5} step={0.1} onChange={(wallThickness) => patchSettings({ wallThickness })} />
                     <NumberField label="Height" value={settings.wallHeight} min={0.5} step={0.1} onChange={(wallHeight) => patchSettings({ wallHeight })} />
-                    <NumberField label="Thickness" value={settings.stencilThickness} min={0.1} step={0.05} onChange={(stencilThickness) => patchSettings({ stencilThickness })} />
-                    <ToggleField label="Wall over PCB outline" checked={settings.wallOverOutline} onChange={(wallOverOutline) => patchSettings({ wallOverOutline })} />
+                    <NumberField label="Thickness" value={settings.stencilThickness} min={0.1} max={1} step={0.05} onChange={(stencilThickness) => patchSettings({ stencilThickness })} />
+                    <ToggleField label="Registration wall" checked={settings.wallEnabled} onChange={(wallEnabled) => patchSettings({ wallEnabled })} />
                   </div>
 
                   <div className="sidebar-divider" />
@@ -802,6 +812,7 @@ export function App() {
                   <div className="inspector-section">
                     <NumberField label="Shrink" value={settings.shrink} min={-0.2} step={0.05} onChange={(shrink) => patchSettings({ shrink })} />
                     <NumberField label="Nozzle" value={settings.nozzleDiameter} min={0.1} step={0.05} onChange={(nozzleDiameter) => patchSettings({ nozzleDiameter })} />
+                    <NumberField label="Min tab width" value={settings.minTabWidth} min={0} step={0.05} onChange={(minTabWidth) => patchSettings({ minTabWidth })} />
                   </div>
 
                   <div className="sidebar-divider" />
@@ -879,10 +890,10 @@ export function App() {
               <div className="viewport-grid" />
               <button className="viewer-close-button" type="button" aria-label="Close project" title="Close project" onClick={closeProject}><X /></button>
               {preview ? (
-                viewMode === "3d" && visibleModel ? <PreviewErrorBoundary><ThreePreview model={visibleModel} settings={settings} /></PreviewErrorBoundary> : visibleModel ? <TwoDPreview model={preview.model} removedOpenings={removedOpenings} onToggleOpening={(index) => setRemovedOpenings((current) => {
+                viewMode === "3d" && visibleModel ? <PreviewErrorBoundary><ThreePreview model={visibleModel} settings={settings} /></PreviewErrorBoundary> : visibleModel ? <TwoDPreview model={preview.model} removedOpenings={removedOpenings} onToggleOpening={(sourceIndices) => setRemovedOpenings((current) => {
                   const next = new Set(current);
-                  if (next.has(index)) next.delete(index);
-                  else next.add(index);
+                  const restore = sourceIndices.length > 0 && sourceIndices.every((sourceIndex) => current.has(sourceIndex));
+                  sourceIndices.forEach((sourceIndex) => restore ? next.delete(sourceIndex) : next.add(sourceIndex));
                   return next;
                 })} onRestoreOpenings={() => setRemovedOpenings(new Set())} /> : null
               ) : (

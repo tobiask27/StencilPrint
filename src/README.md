@@ -14,7 +14,7 @@ All backend commands receive a single `request` argument. The shared request sha
   edge: { data, filename, isZip },
   settings: {
     clearance, wallThickness, wallHeight, stencilThickness,
-    wallOverOutline, shrink, nozzleDiameter,
+    wallEnabled, minTabWidth, shrink, nozzleDiameter,
   },
   pasteSide: "front" | "back"
 }
@@ -25,7 +25,7 @@ All backend commands receive a single `request` argument. The shared request sha
 
 The preview model is shared by both view modes. The 3D view extrudes the profiles in Three.js; the 2D view supports zoom, right-drag panning, and per-opening removal. Removed opening indices are sent only with export requests.
 
-`wallOverOutline` defaults to `true` and controls whether the registration wall extends beyond the PCB outline. When disabled, the wall and plate perimeter stay within the PCB outline.
+`wallEnabled` defaults to `true` and controls whether the registration wall is included in the preview and exported model. When disabled, only the stencil plate is generated. `minTabWidth` defaults to `0` and reduces only openings that are too close to another opening, preserving at least that much stencil material between them.
 
 ## Change guide
 
